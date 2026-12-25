@@ -14,7 +14,6 @@ There are no write calls in this module.
 
 import fnmatch
 import logging
-import os
 import re
 import threading
 import time
@@ -25,6 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .settings import getenv
 from .sql_guard import QueryRejected, check_identifier
 
 log = logging.getLogger("impala_gateway.catalog")
@@ -72,15 +72,15 @@ class _Http:
     def __init__(self, name: str, base: str, transport: httpx.BaseTransport | None = None) -> None:
         self.name = name
         self.base = base.rstrip("/")
-        user = os.getenv("CATALOG_USER") or os.getenv("IMPALA_SERVICE_USER", "")
-        password = os.getenv("CATALOG_PASSWORD") or os.getenv("IMPALA_SERVICE_PASSWORD", "")
+        user = getenv("CATALOG_USER") or getenv("IMPALA_SERVICE_USER", "")
+        password = getenv("CATALOG_PASSWORD") or getenv("IMPALA_SERVICE_PASSWORD", "")
         if not user or not password:
             raise NotConfigured("CATALOG_USER / CATALOG_PASSWORD are not set on the gateway")
-        ca = os.getenv("CATALOG_CA_BUNDLE", "").strip()
+        ca = getenv("CATALOG_CA_BUNDLE", "").strip()
         self.client = httpx.Client(
             auth=(user, password),
             verify=False if ca.lower() == "false" else (ca or True),
-            timeout=int(os.getenv("CATALOG_TIMEOUT_SECONDS", "30")),
+            timeout=int(getenv("CATALOG_TIMEOUT_SECONDS", "30")),
             headers={"Accept": "application/json"},
             transport=transport,
         )
@@ -132,26 +132,32 @@ class _Held:
         self.ttl, self.load = ttl, load
         self._value: Any = None
         self._next = 0.0
+        self.loaded_at: float | None = None
         self._lock = threading.Lock()
 
     def get(self) -> Any:
         with self._lock:  # the first callers wait for one shared load; an error is raised and not kept
             if self._value is None:
                 self._value = self.load()
-                self._next = time.time() + self.ttl
+                self.loaded_at = time.time()
+                self._next = self.loaded_at + self.ttl
             elif time.time() >= self._next:
                 self._next = time.time() + 60  # one renewal at a time, retried after a minute if it fails
                 threading.Thread(target=self._renew, daemon=True).start()
             return self._value
 
+    def renew(self) -> None:
+        """Load now, in the caller's thread. Lookups keep using the previous copy meanwhile."""
+        value = self.load()
+        with self._lock:
+            self._value, self.loaded_at = value, time.time()
+            self._next = self.loaded_at + self.ttl
+
     def _renew(self) -> None:
         try:
-            value = self.load()
+            self.renew()
         except Exception as e:
             log.warning("atlas renewal failed, keeping the previous copy: %s", e)
-            return
-        with self._lock:
-            self._value, self._next = value, time.time() + self.ttl
 
 
 @dataclass
@@ -162,7 +168,7 @@ class _Snapshot:
 
 
 def _list_env(name: str, default: str) -> list[str]:
-    return [v.strip() for v in os.getenv(name, default).split(",") if v.strip()]
+    return [v.strip() for v in getenv(name, default).split(",") if v.strip()]
 
 
 def _clip(v: Any, n: int = 300) -> str:
@@ -187,16 +193,16 @@ class Catalog:
         self._transports = {"Atlas": atlas_transport, "Ranger": ranger_transport}
         self._http: dict[str, _Http] = {}
         self._lock = threading.Lock()
-        self.default_db = os.getenv("IMPALA_DATABASE", "default")
+        self.default_db = getenv("IMPALA_DATABASE", "default")
         self.table_types = _list_env("ATLAS_TABLE_TYPES", "hive_table,iceberg_table")
         self.column_types = _list_env("ATLAS_COLUMN_TYPES", "hive_column,iceberg_column")
-        self.ranger_service = os.getenv("RANGER_SERVICE", "cm_hive")
-        self.ranger_tag_service = os.getenv("RANGER_TAG_SERVICE", "cm_tag")
+        self.ranger_service = getenv("RANGER_SERVICE", "cm_hive")
+        self.ranger_tag_service = getenv("RANGER_TAG_SERVICE", "cm_tag")
         self._visible = _TtlCache(60)
         self._columns = _TtlCache(60)
         self._policies = _TtlCache(300)
         self._principals = _TtlCache(300)
-        keep = float(os.getenv("CATALOG_REFRESH_SECONDS", "3600"))
+        keep = float(getenv("CATALOG_REFRESH_SECONDS", "3600"))
         self._glossary = _Held(keep, self._load_terms)
         self._atlas_copy = _Held(keep, self._load_tables)
         self.hide_labels = set(_list_env("GLOSSARY_HIDE_LABELS", HIDE_LABELS))
@@ -205,7 +211,7 @@ class Catalog:
     def _svc(self, name: str) -> _Http:
         with self._lock:
             if name not in self._http:
-                base = os.getenv(f"{name.upper()}_URL", "").strip().rstrip("/")
+                base = getenv(f"{name.upper()}_URL", "").strip().rstrip("/")
                 if not base:
                     raise NotConfigured(f"{name} is not configured on the gateway ({name.upper()}_URL)")
                 if name == "Atlas":
@@ -267,6 +273,28 @@ class Catalog:
                      len(copy.tables), len(copy.columns), len(terms), copy.complete, time.time() - t0)
         except Exception as e:
             log.warning("atlas not loaded: %s", e if isinstance(e, CatalogError) else type(e).__name__)
+
+    def renew(self) -> None:
+        self._atlas_copy.renew()
+        self._glossary.renew()
+
+    def status(self) -> dict[str, Any]:
+        """Does not wait for a load that is still running."""
+        copy, terms = self._atlas_copy._value, self._glossary._value
+        if copy is None or terms is None:
+            return {"loaded": False}
+        return {"loaded": True, "tables": len(copy.tables), "columns": len(copy.columns), "terms": len(terms),
+                "loaded_at": int(min(self._atlas_copy.loaded_at, self._glossary.loaded_at)), "refresh_seconds": int(self._glossary.ttl)}
+
+    def check_atlas(self) -> str:
+        found = sum(len(self._search(t, None, 5)) for t in self.table_types)
+        self._atlas("GET", "glossary", params={"limit": 1, "offset": 0})
+        return "테이블 정보를 읽을 수 있습니다" if found else "연결은 되지만 테이블이 하나도 없습니다"
+
+    def check_ranger(self, user: str) -> str:
+        n = len(self._service_policies(self.ranger_service))
+        groups = len(self._principal(user)["groups"]) - 1
+        return f"정책 {n}개를 읽었고, {user}의 그룹은 {groups}개입니다"
 
     def _load_tables(self) -> _Snapshot:
         guids: list[str] = []

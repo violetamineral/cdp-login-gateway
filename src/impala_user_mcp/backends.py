@@ -4,14 +4,15 @@
 - MockBackend:   local demo without a cluster (sqlite, 2 fake users with different grants).
 """
 
-import os
 import re
 import sqlite3
 from typing import Any, Protocol
 
+from .settings import getenv
+
 
 def _env_bool(name: str, default: str) -> bool:
-    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "y"}
+    return getenv(name, default).strip().lower() in {"1", "true", "yes", "y"}
 
 
 class AuthError(Exception):
@@ -36,15 +37,16 @@ def _result(columns: list[str], rows: list[tuple], max_rows: int, more: bool) ->
 
 class ImpalaBackend:
     def __init__(self) -> None:
-        self.host = os.getenv("IMPALA_HOST", "")
-        self.port = int(os.getenv("IMPALA_PORT", "443"))
-        self.database = os.getenv("IMPALA_DATABASE", "default")
-        self.auth_mechanism = os.getenv("IMPALA_AUTH_MECHANISM", "LDAP")
+        self.host = getenv("IMPALA_HOST", "")
+        self.port = int(getenv("IMPALA_PORT", "443"))
+        self.database = getenv("IMPALA_DATABASE", "default")
+        self.auth_mechanism = getenv("IMPALA_AUTH_MECHANISM", "LDAP")
         self.use_http_transport = _env_bool("IMPALA_USE_HTTP_TRANSPORT", "true")
-        self.http_path = os.getenv("IMPALA_HTTP_PATH", "cliservice")
+        self.http_path = getenv("IMPALA_HTTP_PATH", "cliservice")
         self.use_ssl = _env_bool("IMPALA_USE_SSL", "true")
-        self.ca_cert = os.getenv("IMPALA_CA_CERT") or None
-        self.timeout = int(os.getenv("IMPALA_TIMEOUT_SECONDS", "120"))
+        self.ca_cert = getenv("IMPALA_CA_CERT") or None
+        self.timeout = int(getenv("IMPALA_TIMEOUT_SECONDS", "120"))
+        self.service = getenv("IMPALA_SERVICE_USER"), getenv("IMPALA_SERVICE_PASSWORD")
         if not self.host:
             raise RuntimeError("IMPALA_HOST is not set")
 
@@ -83,7 +85,7 @@ class ImpalaBackend:
 
     def run_as(self, username: str, sql: str, max_rows: int) -> dict[str, Any]:
         """Connect as the service account and delegate to `username` (needs authorized_proxy_user_config)."""
-        svc, pw = os.getenv("IMPALA_SERVICE_USER", ""), os.getenv("IMPALA_SERVICE_PASSWORD", "")
+        svc, pw = self.service
         if not svc or not pw:
             raise RuntimeError("IMPALA_SERVICE_USER / IMPALA_SERVICE_PASSWORD are not set on the gateway")
         return self._query(self._connect(svc, pw), username, sql, max_rows)
@@ -130,7 +132,7 @@ class MockBackend:
     }
 
     def __init__(self) -> None:
-        raw = os.getenv("MOCK_USERS", "alice:alice123,bob:bob123")
+        raw = getenv("MOCK_USERS", "alice:alice123,bob:bob123")
         self.users = dict(item.split(":", 1) for item in raw.split(",") if ":" in item)
 
     def verify(self, username: str, password: str) -> None:
@@ -187,5 +189,5 @@ class MockBackend:
 
 
 def get_backend() -> Backend:
-    kind = os.getenv("IMPALA_BACKEND", "impala").lower()
+    kind = getenv("IMPALA_BACKEND", "impala").lower()
     return MockBackend() if kind == "mock" else ImpalaBackend()

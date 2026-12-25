@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CDP Login Gateway</title>
+<style nonce="__NONCE__">
+:root{--navy:#0d0142;--navy2:#241a63;--indigo:#5455f0;--indigo-d:#4344d6;--orange:#ec622e;--ink:#14102e;--mute:#5a5672;
+--line:#dcdbe6;--edge:#8f8ca6;--bg:#f4f4f8;--ok:#16704a;--bad:#a3261a}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 'Plus Jakarta Sans','Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--orange);outline-offset:2px}
+header{background:var(--navy);color:#fff}
+.bar{max-width:1040px;margin:auto;padding:26px 24px 0;display:flex;flex-wrap:wrap;gap:4px 24px;align-items:baseline;justify-content:space-between}
+.brand{font-size:24px;font-weight:800;letter-spacing:-.01em}
+.who{color:#c9c6e6;font-size:14px}.who b{color:#fff}
+nav{max-width:1040px;margin:auto;padding:18px 24px 0;display:flex;gap:28px}
+nav button{background:none;border:0;border-bottom:4px solid transparent;color:#c9c6e6;padding:8px 0 10px;font-weight:600;cursor:pointer}
+nav button[aria-selected=true]{color:#fff;border-color:var(--orange)}
+main{max-width:1040px;margin:auto;padding:32px 24px 140px}
+h1{font-size:22px;line-height:1.4;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:17px;margin:0}
+p{margin:0 0 16px;max-width:64ch}.mute{color:var(--mute)}
+.btn{border:1px solid var(--edge);background:#fff;border-radius:6px;padding:9px 18px;font-weight:600;cursor:pointer;min-height:44px}
+.btn.main{background:var(--indigo-d);border-color:var(--indigo-d);color:#fff}
+.btn:hover{border-color:var(--ink)}.btn.main:hover{background:#3435b4}
+.btn:disabled{opacity:.55;cursor:default}
+.panel{background:#fff;border:1px solid var(--line);border-radius:10px;margin-top:24px}
+.steps{list-style:none;margin:0;padding:8px 24px}
+.steps li{display:grid;grid-template-columns:76px 130px 1fr auto;gap:4px 16px;padding:13px 0;border-top:1px solid var(--line);align-items:baseline}
+.steps li:first-child{border:0}
+.tag{font-size:13px;font-weight:700}.tag.ok{color:var(--ok)}.tag.bad{color:var(--bad)}.tag.skip{color:var(--mute)}
+.steps b{font-weight:600}.ms{color:var(--mute);font-size:13px;font-variant-numeric:tabular-nums}
+.sum{padding:18px 24px;border-bottom:1px solid var(--line);font-weight:600}
+.sum small{display:block;font-weight:400;font-size:14px;color:var(--mute)}
+.atlas{padding:20px 24px;display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+.atlas p{margin:4px 0 0}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+.ghead{padding:20px 24px 14px;border-bottom:1px solid var(--line)}
+.row{display:grid;grid-template-columns:250px minmax(0,1fr) 132px;gap:4px 20px;padding:13px 24px;border-top:1px solid var(--line);align-items:start}
+.ghead + .row{border:0}
+.row.dirty{background:#f1f1fe}
+.row label{font-weight:600;display:block}
+.row code{display:block;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--mute);font-weight:400}
+.row input{width:100%;border:1px solid var(--edge);border-radius:6px;padding:9px 12px;min-height:44px;background:#fff}
+.row input[aria-invalid=true]{border-color:var(--bad);border-width:2px}
+.hint{font-size:13px;color:var(--mute);margin-top:4px}.err{font-size:13px;color:var(--bad);font-weight:600;margin-top:4px}
+.src{font-size:13px;color:var(--mute);padding-top:10px}
+.link{background:none;border:0;padding:4px 0;color:var(--indigo-d);text-decoration:underline;font-size:13px;cursor:pointer;display:block}
+.save{position:fixed;inset:auto 0 0;background:var(--navy);color:#fff}
+.save div{max-width:1040px;margin:auto;padding:14px 24px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.save span{margin-right:auto;font-weight:600}
+.save .btn:not(.main){background:transparent;color:#fff;border-color:#8d87c4}.save .btn.main{background:var(--indigo);border-color:var(--indigo)}
+.save .btn:not(.main):hover{border-color:#fff}
+.msg{margin-top:20px;padding:13px 18px;border-radius:8px;background:#fff;border:1px solid var(--line);font-weight:600}
+.msg.ok{border-color:var(--ok);color:var(--ok)}.msg.bad{border-color:var(--bad);color:var(--bad)}
+.foot{margin-top:28px;font-size:14px}.foot a{color:var(--indigo-d)}
+@media(max-width:720px){.row{grid-template-columns:1fr;gap:6px}.src{padding:0;display:flex;gap:16px;align-items:center}
+.steps li{grid-template-columns:64px 1fr auto}.steps .d{grid-column:1/-1}main{padding-bottom:220px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar"><div class="brand">CDP Login Gateway</div><div class="who" id="who"></div></div>
+  <nav role="tablist" aria-label="화면">
+    <button role="tab" id="t-test" aria-controls="p-test" aria-selected="true">토큰 시험</button>
+    <button role="tab" id="t-set" aria-controls="p-set" aria-selected="false" hidden>설정</button>
+  </nav>
+</header>
+<main>
+  <div id="fatal" class="msg bad" role="alert" hidden></div>
+
+  <section id="p-test" role="tabpanel" aria-labelledby="t-test" hidden>
+    <h1 id="ttl"></h1>
+    <p class="mute">로그인한 계정으로 토큰을 하나 발급해 Impala, Atlas, Ranger까지 접속해 봅니다. 시험한 토큰은 끝나면 바로 폐기됩니다.</p>
+    <button class="btn main" id="run">토큰 시험하기</button>
+    <div id="result" aria-live="polite"></div>
+    <div class="panel atlas" id="atlas"><div><h2>Atlas 보관 정보</h2><p class="mute" id="atl"></p></div>
+      <button class="btn" id="renew" hidden>지금 새로 읽기</button></div>
+    <p class="foot mute">비밀번호로 토큰을 직접 발급하려면 <a href="ldap">LDAP 로그인</a>을 여세요.</p>
+  </section>
+
+  <section id="p-set" role="tabpanel" aria-labelledby="t-set" hidden>
+    <h1>접속 설정</h1>
+    <p class="mute">저장하면 앱을 재시작하지 않고 바로 적용됩니다. 여기서 저장한 값이 CAI 환경변수보다 우선합니다. 비밀값은 저장한 뒤 다시 보여주지 않습니다.</p>
+    <div id="smsg" aria-live="polite"></div>
+    <div id="check" aria-live="polite"></div>
+    <form id="form" autocomplete="off" novalidate></form>
+  </section>
+</main>
+<div class="save" id="save" hidden><div><span id="cnt"></span>
+  <button class="btn" id="undo">취소</button><button class="btn" id="try">저장 전 접속 확인</button><button class="btn main" id="apply">저장하고 적용</button></div></div>
+
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id);
+const GROUPS = [['impala','Impala','조회를 실행하는 Virtual Warehouse와 서비스 계정'],['catalog','Atlas와 Ranger','용어 정의와 권한 정책을 읽는 곳'],
+  ['token','토큰과 비밀값','워크플로 앱, MCP와 함께 맞춰야 하는 값']];
+let state, changes = {}, resets = new Set();
+
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch('api/ui/' + path, {method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
+      headers: {'X-Requested-With': 'cdp-login-gateway', ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+      body: body === undefined ? undefined : JSON.stringify(body)});
+  } catch { throw {message: '게이트웨이에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'}; }
+  let d; try { d = await r.json(); } catch { throw {message: '로그인이 만료되었을 수 있습니다. 화면을 새로 고쳐 주세요.'}; }
+  if (!r.ok) throw d.detail && d.detail.errors ? {errors: d.detail.errors, message: '고칠 항목이 있습니다. 표시된 칸을 확인해 주세요.'}
+    : {message: typeof d.detail === 'string' ? d.detail : '요청을 처리하지 못했습니다.'};
+  return d;
+}
+async function busy(btn, text, fn) {
+  const old = btn.textContent; btn.disabled = true; btn.textContent = text;
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+}
+const time = s => new Date(s * 1000).toLocaleString('ko-KR', {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+const note = (box, text, kind) => box.replaceChildren(...(text ? [el('div', {className: 'msg ' + kind, textContent: text})] : []));
+
+function steps(list, title, sub) {
+  const ul = el('ul', {className: 'steps'});
+  for (const s of list) ul.append(el('li', {}, el('span', {className: 'tag ' + (s.ok === null ? 'skip' : s.ok ? 'ok' : 'bad'), textContent: s.ok === null ? '건너뜀' : s.ok ? '정상' : '실패'}),
+    el('b', {textContent: s.name}), el('span', {className: 'd', textContent: s.detail}), el('span', {className: 'ms', textContent: s.ms >= 1000 ? (s.ms / 1000).toFixed(1) + '초' : s.ms + 'ms'})));
+  return el('div', {className: 'panel'}, el('div', {className: 'sum'}, title, ...(sub ? [el('small', {textContent: sub})] : [])), ul);
+}
+const verdict = l => { const n = l.filter(s => s.ok === false).length; return n ? `${n}개 항목이 실패했습니다` : '모두 정상입니다'; };
+
+function atlas(a) {
+  $('atl').textContent = !a.configured && a.configured !== undefined ? 'Atlas 주소가 설정되지 않아 Impala 조회만 동작합니다.'
+    : !a.loaded ? '아직 읽는 중이거나 읽지 못했습니다. 계속 이렇게 보이면 토큰 시험으로 원인을 확인하세요.'
+    : `테이블 ${a.tables}개, 컬럼 ${a.columns}개, 용어 ${a.terms}개. ${time(a.loaded_at)}에 읽었고, ${Math.round(a.refresh_seconds / 60)}분이 지난 뒤 첫 조회 때 새로 읽습니다.`;
+  $('renew').hidden = !state.admin || a.configured === false;
+}
+
+function form() {
+  $('form').replaceChildren(...GROUPS.map(([g, name, desc]) => {
+    const fs = el('fieldset', {className: 'panel'}, el('div', {className: 'ghead'}, el('h2', {textContent: name}), el('div', {className: 'mute', textContent: desc})));
+    fs.setAttribute('aria-label', name);
+    for (const f of state.fields.filter(f => f.group === g)) fs.append(row(f));
+    return fs;
+  }));
+  bar();
+}
+function row(f) {
+  const input = el('input', {id: f.name, name: f.name, value: f.value, type: f.secret ? 'password' : 'text', spellcheck: false,
+    placeholder: f.secret ? (f.is_set ? '저장됨. 바꿀 때만 입력' : '설정되지 않음') : ''});
+  input.setAttribute('autocomplete', f.secret ? 'new-password' : 'off');
+  if (f.kind === 'int') input.inputMode = 'numeric';
+  input.setAttribute('aria-describedby', f.name + '-h');
+  const src = el('div', {className: 'src'}, {saved: '화면에서 저장', env: 'CAI 환경변수', default: f.is_set ? '기본값' : '비어 있음'}[f.source]);
+  const hint = el('div', {id: f.name + '-h'}, el('div', {className: 'hint', textContent: f.help}));
+  const div = el('div', {className: 'row', id: f.name + '-r'}, el('div', {}, el('label', {htmlFor: f.name, textContent: f.label}), el('code', {textContent: f.name})), el('div', {}, input, hint), src);
+  input.oninput = () => { resets.delete(f.name); if (input.value === f.value) delete changes[f.name]; else changes[f.name] = input.value; mark(f.name); };
+  if (f.source === 'saved') { const b = el('button', {type: 'button', className: 'link', textContent: '저장값 지우기'});
+    b.setAttribute('aria-label', f.label + ' 저장값 지우기');
+    b.onclick = () => { delete changes[f.name]; resets.add(f.name); input.value = ''; input.placeholder = '저장하면 환경변수나 기본값으로 돌아갑니다'; mark(f.name); }; src.append(b); }
+  return div;
+}
+function mark(n) { $(n + '-r').classList.toggle('dirty', n in changes || resets.has(n)); error(n); bar(); }
+function error(n, text) {
+  const i = $(n); if (!i) return; i.setAttribute('aria-invalid', !!text);
+  const h = $(n + '-h'); h.querySelector('.err')?.remove(); if (text) h.append(el('div', {className: 'err', textContent: text}));
+}
+function bar() { const n = Object.keys(changes).length + resets.size; $('save').hidden = !n || $('p-set').hidden; $('cnt').textContent = `바꾼 항목 ${n}개`; }
+function fail(e) {
+  note($('smsg'), e.message, 'bad');
+  for (const f of state.fields) error(f.name, e.errors?.[f.name]);
+  const first = state.fields.find(f => e.errors?.[f.name]); if (first) $(first.name).focus(); else scrollTo({top: 0});
+}
+const payload = () => ({changes, resets: [...resets], revision: state.revision});
+function reset() { changes = {}; resets = new Set(); form(); }
+
+function show(which) {
+  for (const k of ['test', 'set']) { $('p-' + k).hidden = k !== which; $('t-' + k).setAttribute('aria-selected', k === which); }
+  bar();
+}
+async function load() {
+  state = await api('state');
+  $('who').replaceChildren('CAI 로그인 ', el('b', {textContent: state.user}), state.admin ? ' (관리자)' : '');
+  $('ttl').textContent = `${state.user} 계정으로 접속을 시험합니다`;
+  $('t-set').hidden = !state.admin; atlas(state.atlas);
+  if (state.admin) form();
+}
+$('t-test').onclick = () => show('test'); $('t-set').onclick = () => show('set');
+document.querySelector('nav').onkeydown = e => { if (/^Arrow(Left|Right)$/.test(e.key) && state.admin) { const o = $('p-set').hidden ? 'set' : 'test'; show(o); $('t-' + o).focus(); } };
+$('run').onclick = e => busy(e.target, '시험하는 중…', async () => {
+  try { const r = await api('token/test', {}); $('result').replaceChildren(steps(r.steps, verdict(r.steps), r.token ? `시험한 토큰 ${r.token} (폐기됨)` : '')); atlas((await api('state')).atlas); }
+  catch (x) { note($('result'), x.message, 'bad'); }
+});
+$('renew').onclick = e => busy(e.target, '읽는 중…', async () => { try { atlas(await api('refresh', {})); } catch (x) { $('atl').textContent = '새로 읽지 못했습니다. ' + x.message; } });
+$('undo').onclick = () => { note($('smsg')); $('check').replaceChildren(); reset(); };
+$('try').onclick = e => busy(e.target, '확인하는 중…', async () => {
+  try { const r = await api('check', payload()); note($('smsg')); for (const f of state.fields) error(f.name);
+    $('check').replaceChildren(steps(r.steps, verdict(r.steps), '바꾼 값으로 시험했고, 아직 저장하지 않았습니다')); scrollTo({top: 0}); }
+  catch (x) { $('check').replaceChildren(); fail(x); }
+});
+$('form').onsubmit = e => { e.preventDefault(); };
+$('apply').onclick = e => busy(e.target, '적용하는 중…', async () => {
+  try { const r = await api('settings', payload()); $('check').replaceChildren(); changes = {}; resets = new Set(); await load();
+    const names = state.fields.filter(f => r.changed.includes(f.name)).map(f => f.label);
+    note($('smsg'), names.length ? `적용했습니다: ${names.join(', ')}` : '저장했습니다. 적용 중인 값은 그대로입니다.', 'ok'); scrollTo({top: 0}); }
+  catch (x) { fail(x); }
+});
+addEventListener('beforeunload', e => { if (Object.keys(changes).length + resets.size) e.preventDefault(); });
+load().then(() => show('test')).catch(x => { $('fatal').hidden = false; $('fatal').textContent = x.message; });
+</script>
+</body>
+</html>

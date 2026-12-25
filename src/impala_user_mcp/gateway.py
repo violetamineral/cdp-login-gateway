@@ -1,7 +1,9 @@
-"""Impala login gateway (runs as a CAI Application).
+"""CDP Login Gateway (runs as a CAI Application).
 
 Browser (end user, behind CAI SSO):
-    GET  /         login form (username pre-filled from the CAI `Remote-User` header)
+    GET  /         connection test for the signed-in user, and settings for ADMIN_USERS
+    *    /api/ui/* used by that page
+    GET  /ldap     login form (username pre-filled from the CAI `Remote-User` header)
     POST /login    verify LDAP credentials against Impala -> issue session token
     POST /logout   revoke a token
 
@@ -20,17 +22,22 @@ import html
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from . import settings
 from .backends import AuthError, get_backend
 from .catalog import Catalog, CatalogError, NotConfigured
 from .sessions import LoginRateLimiter, SessionStore
+from .settings import getenv
 from .sql_guard import QueryRejected, check_read_only
 
 log = logging.getLogger("impala_gateway")
@@ -43,7 +50,10 @@ def _env_bool(name: str, default: str) -> bool:
 
 SSO_USER_HEADER = os.getenv("SSO_USER_HEADER", "Remote-User")
 ENFORCE_SSO_USER_MATCH = _env_bool("ENFORCE_SSO_USER_MATCH", "true")
-MAX_ROWS = int(os.getenv("MAX_ROWS", "1000"))
+ADMIN_USERS = {u.strip().lower() for u in os.getenv("ADMIN_USERS", "").split(",") if u.strip()}  # environment only
+APP_NAME = "CDP Login Gateway"
+
+_USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,127}")
 
 store = SessionStore(
     ttl_seconds=int(os.getenv("SESSION_TTL_MINUTES", "480")) * 60,
@@ -63,37 +73,39 @@ def backend():
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
-    if os.getenv("ATLAS_URL"):
+    if getenv("ATLAS_URL"):
         threading.Thread(target=catalog.warm, daemon=True).start()  # keep all of Atlas in memory from the start
     yield
 
 
-app = FastAPI(title="Impala Per-User Login Gateway", docs_url=None, redoc_url=None, lifespan=_lifespan)
+app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, lifespan=_lifespan)
 
 
 # ---------------------------------------------------------------- HTML pages
 _CSS = """
-body{font-family:-apple-system,'Apple SD Gothic Neo','Segoe UI',sans-serif;background:#f4f6f8;margin:0}
-.card{max-width:460px;margin:8vh auto;background:#fff;border-radius:12px;padding:32px;
-box-shadow:0 2px 12px rgba(0,0,0,.08)}
-h1{font-size:20px;margin:0 0 4px}.sub{color:#667;font-size:13px;margin-bottom:24px}
-label{display:block;font-size:13px;color:#334;margin:14px 0 6px}
-input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccd;border-radius:8px;font-size:14px}
-input[readonly]{background:#f0f2f5}
-button{margin-top:20px;width:100%;padding:11px;border:0;border-radius:8px;background:#f96702;color:#fff;
-font-size:15px;cursor:pointer}button.sec{background:#556}
-.err{background:#fdecea;color:#a12;padding:10px;border-radius:8px;font-size:13px;margin-top:12px}
-.tok{font-family:monospace;font-size:13px;background:#111;color:#7f7;padding:12px;border-radius:8px;
-word-break:break-all;margin-top:8px}.meta{font-size:13px;color:#445;line-height:1.7}
+body{font:15px/1.6 'Plus Jakarta Sans','Apple SD Gothic Neo','Malgun Gothic',sans-serif;background:#f4f4f8;margin:0;color:#14102e}
+header{background:#0d0142;color:#fff;padding:18px 24px;font-weight:700}header a{color:inherit;text-decoration:none}
+.card{max-width:460px;margin:6vh auto;background:#fff;border:1px solid #dcdbe6;border-radius:10px;padding:28px}
+h1{font-size:20px;margin:0 0 6px}.sub{color:#5a5672;font-size:13px;margin-bottom:20px}
+label{display:block;font-size:13px;margin:14px 0 6px}
+input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #8f8ca6;border-radius:6px;font:inherit}
+input[readonly]{background:#f4f4f8}
+button{margin-top:18px;width:100%;padding:11px;border:0;border-radius:6px;background:#4344d6;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.sec{background:#fff;color:#14102e;border:1px solid #8f8ca6}:focus-visible{outline:3px solid #ec622e;outline-offset:2px}
+.err{background:#fdeceb;color:#8f1d14;padding:10px;border-radius:6px;font-size:13px;margin-top:12px}
+.tok{font-family:monospace;font-size:13px;background:#0d0142;color:#fff;padding:12px;border-radius:6px;word-break:break-all;margin-top:8px}
+.meta{font-size:13px;line-height:1.7}
 """
+_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer"}
 
 
 def _page(body: str) -> HTMLResponse:
     return HTMLResponse(
         f"<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
         f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>Impala Login</title><style>{_CSS}</style></head><body><div class='card'>{body}</div></body></html>",
-        headers={"Cache-Control": "no-store"},
+        f"<title>{APP_NAME}</title><style>{_CSS}</style></head><body><header><a href='./'>{APP_NAME}</a></header><div class='card'>{body}</div></body></html>",
+        headers=_HEADERS,
     )
 
 
@@ -111,12 +123,12 @@ def _login_form(sso_user: str | None, error: str = "") -> HTMLResponse:
 
 
 def _sso_user(request: Request) -> str | None:
-    v = request.headers.get(SSO_USER_HEADER)
-    return v.strip() if v else None
+    v = request.headers.getlist(SSO_USER_HEADER)
+    return v[0].strip() or None if len(v) == 1 else None  # two values: one of them did not come from CAI
 
 
-@app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+@app.get("/ldap", response_class=HTMLResponse)
+def ldap(request: Request):
     return _login_form(_sso_user(request))
 
 
@@ -163,9 +175,181 @@ def healthz():
     return {"ok": True}
 
 
+# --------------------------------------------------------------- web page
+_UI = (Path(__file__).parent / "ui.html").read_text("utf-8")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    nonce = secrets.token_urlsafe(16)
+    csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+           "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    return HTMLResponse(_UI.replace("__NONCE__", nonce), headers={**_HEADERS, "Content-Security-Policy": csp})
+
+
+def ui_user(request: Request) -> str:
+    """The person CAI signed in. API keys and other sites cannot use the page's API."""
+    user = _sso_user(request)
+    if not user or not _USERNAME.fullmatch(user):
+        raise HTTPException(401, "CAI 로그인 사용자를 확인할 수 없습니다.")
+    if request.headers.get("Authorization") or request.headers.get("X-Requested-With") != "cdp-login-gateway":
+        raise HTTPException(403, "이 화면에서만 사용할 수 있습니다.")
+    return user
+
+
+def ui_admin(user: str = Depends(ui_user)) -> str:
+    if user.lower() not in ADMIN_USERS:
+        raise HTTPException(403, "설정을 바꿀 권한이 없습니다.")
+    return user
+
+
+def _version() -> str:
+    try:
+        return version("impala-per-user-mcp")
+    except PackageNotFoundError:
+        return ""
+
+
+@app.get("/api/ui/state")
+def ui_state(user: str = Depends(ui_user)):
+    admin = user.lower() in ADMIN_USERS
+    out = {"user": user, "admin": admin, "admins_set": bool(ADMIN_USERS), "version": _version(),
+           "atlas": {"configured": bool(getenv("ATLAS_URL")), **catalog.status()}}
+    if admin:
+        out |= {"revision": settings.store.revision, "fields": settings.public()}
+    return out
+
+
+def _step(name: str, call) -> dict:
+    t0 = time.time()
+    try:
+        ok, detail = True, call()
+    except NotConfigured:
+        ok, detail = None, "설정하지 않아 건너뛰었습니다"
+    except AuthError:
+        ok, detail = False, "서비스 계정의 ID 또는 비밀번호가 올바르지 않습니다"
+    except Exception as e:
+        ok, detail = False, str(e)[:400] or type(e).__name__
+    return {"name": name, "ok": ok, "detail": detail, "ms": int((time.time() - t0) * 1000)}
+
+
+def _check_impala(b, user: str) -> str:
+    try:
+        b.run_as(user, "SELECT 1", 1)  # also proves that effective_user() is this user
+    except Exception as e:
+        if re.search(r"\b401\b|unauthori[sz]ed|authentication|credentials", str(e), re.I):
+            raise AuthError from e
+        raise
+    return f"{user} 권한으로 접속했습니다"
+
+
+class ChangeBody(BaseModel):
+    changes: dict[str, str] = Field(default_factory=dict, max_length=50)
+    resets: list[str] = Field(default_factory=list, max_length=50)
+    revision: int = 0
+
+
+@app.post("/api/ui/check")
+def ui_check(body: ChangeBody, user: str = Depends(ui_admin)):
+    """Try the values on the page without saving them."""
+    try:
+        with settings.draft(body.changes, body.resets):
+            c = Catalog(*catalog._transports.values())
+            return {"steps": [
+                _step("Impala", lambda: _check_impala(get_backend(), user)),
+                _step("Atlas", c.check_atlas),
+                _step("Ranger", lambda: c.check_ranger(user)),
+            ]}
+    except settings.SettingsError as e:
+        raise HTTPException(422, {"errors": e.errors})
+
+
+@app.post("/api/ui/settings")
+def ui_save(body: ChangeBody, user: str = Depends(ui_admin)):
+    global _backend, catalog, _dates_cache
+    try:
+        changed = settings.save(body.changes, body.resets, body.revision)
+    except settings.Conflict:
+        raise HTTPException(409, "다른 곳에서 설정이 먼저 바뀌었습니다. 화면을 새로 고친 뒤 다시 바꿔 주세요.")
+    except settings.SettingsError as e:
+        raise HTTPException(422, {"errors": e.errors})
+    except OSError as e:
+        log.error("settings not saved: %s", e)
+        raise HTTPException(500, "설정 파일을 저장하지 못했습니다. 게이트웨이 로그를 확인해 주세요.")
+    log.info("settings changed by=%s names=%s", user, ",".join(changed))  # never the values
+    groups = {settings.BY_NAME[n].group for n in changed}
+    if "impala" in groups:
+        _backend, _dates_cache = None, (0.0, {})
+    if groups & {"impala", "catalog"}:  # the catalog can use the Impala service account
+        catalog = Catalog(*catalog._transports.values())
+        if getenv("ATLAS_URL"):
+            threading.Thread(target=catalog.warm, daemon=True).start()
+    return {"changed": changed, "revision": settings.store.revision}
+
+
+@app.post("/api/ui/refresh")
+def ui_refresh(user: str = Depends(ui_admin)):
+    try:
+        catalog.renew()
+    except CatalogError as e:
+        raise HTTPException(502, str(e))
+    log.info("atlas renewed by=%s", user)
+    return catalog.status()
+
+
+@app.post("/api/ui/token/test")
+def ui_token_test(user: str = Depends(ui_user)):
+    """Issue a token for the signed-in user, use it the way the MCP does, and revoke it."""
+    token = ""
+    info: dict = {}
+
+    def secrets_ok() -> str:
+        a, b = getenv("GATEWAY_SHARED_SECRET"), getenv("SSO_ISSUER_SECRET")
+        if not a or not b or a == b:
+            raise RuntimeError("MCP 공유 비밀값과 SSO 발급 비밀값이 없거나 서로 같습니다")
+        return "두 비밀값이 있고 서로 다릅니다"
+
+    def issue_token() -> str:
+        nonlocal token
+        token, exp = store.create_delegated(user, int(getenv("SSO_TOKEN_MINUTES", "30")) * 60)
+        info.update(token=token[:8] + "…" + token[-4:], expires_at=int(exp))
+        return f"{getenv('SSO_TOKEN_MINUTES', '30')}분 동안 유효한 토큰을 발급했습니다"
+
+    def resolve() -> str:
+        owner = _resolve(token)[0]
+        if owner != user:
+            raise RuntimeError("토큰의 사용자가 로그인한 사용자와 다릅니다")
+        return f"토큰의 사용자는 {owner}입니다"
+
+    def databases() -> str:
+        rows = backend().run_as(_resolve(token)[0], "SHOW DATABASES", 1000)["rows"]
+        names = [str(r[0]) for r in rows]
+        return f"{len(names)}개가 보입니다: " + ", ".join(names[:8]) + (" 외" if len(names) > 8 else "")
+
+    def atlas() -> str:
+        if not getenv("ATLAS_URL"):
+            raise NotConfigured
+        s = catalog.status()
+        if not s["loaded"]:
+            return catalog.check_atlas() + ". 전체 정보는 아직 읽는 중입니다"
+        return f"테이블 {s['tables']}개, 컬럼 {s['columns']}개, 용어 {s['terms']}개를 보관하고 있습니다"
+
+    try:
+        steps = [_step("비밀값", secrets_ok), _step("토큰 발급", issue_token), _step("토큰 확인", resolve)]
+        impala = _step("Impala 접속", lambda: _check_impala(backend(), user))
+        steps.append(impala)
+        if impala["ok"]:
+            steps.append(_step("데이터베이스", databases))
+        steps += [_step("Atlas", atlas), _step("Ranger", lambda: catalog.check_ranger(user))]
+    finally:
+        store.revoke(token)
+    log.info("token test user=%s ok=%s", user, all(s["ok"] is not False for s in steps))
+    return {"user": user, **info, "steps": steps}
+
+
 # ------------------------------------------------------------ machine API
 def require_gateway_key(x_gateway_key: str = Header(default="")):
-    expected = os.getenv("GATEWAY_SHARED_SECRET", "")
+    expected = getenv("GATEWAY_SHARED_SECRET", "")
     if not expected:
         raise HTTPException(503, "GATEWAY_SHARED_SECRET is not configured on the gateway")
     if not hmac.compare_digest(x_gateway_key, expected):
@@ -173,8 +357,8 @@ def require_gateway_key(x_gateway_key: str = Header(default="")):
 
 
 def require_issuer_key(x_issuer_key: str = Header(default="")):
-    expected = os.getenv("SSO_ISSUER_SECRET", "")
-    if not expected or expected == os.getenv("GATEWAY_SHARED_SECRET", ""):
+    expected = getenv("SSO_ISSUER_SECRET", "")
+    if not expected or expected == getenv("GATEWAY_SHARED_SECRET", ""):
         raise HTTPException(503, "SSO_ISSUER_SECRET is missing or equal to GATEWAY_SHARED_SECRET")
     if not hmac.compare_digest(x_issuer_key, expected):
         raise HTTPException(401, "Invalid issuer key")
@@ -187,9 +371,9 @@ class IssueBody(BaseModel):
 @app.post("/api/issue", dependencies=[Depends(require_issuer_key)])
 def issue(body: IssueBody):
     user = body.username.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,127}", user):
+    if not _USERNAME.fullmatch(user):
         raise HTTPException(400, "Unsupported username")
-    token, exp = store.create_delegated(user, int(os.getenv("SSO_TOKEN_MINUTES", "30")) * 60)
+    token, exp = store.create_delegated(user, int(getenv("SSO_TOKEN_MINUTES", "30")) * 60)
     log.info("sso token issued user=%s", user)
     return {"token": token, "expires_at": int(exp)}
 
@@ -246,10 +430,12 @@ def execute(body: ExecuteBody):
     except QueryRejected as e:
         raise HTTPException(400, str(e))
 
+    max_rows = int(getenv("MAX_ROWS", "1000"))
+
     def run(statement: str):
         if password is None:
-            return backend().run_as(user, statement, MAX_ROWS)
-        return backend().run(user, password, statement, MAX_ROWS)
+            return backend().run_as(user, statement, max_rows)
+        return backend().run(user, password, statement, max_rows)
 
     t0 = time.time()
     try:
