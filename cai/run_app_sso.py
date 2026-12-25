@@ -84,7 +84,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             return self._fail(411, "Content-Length required")
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            content_length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.close_connection = True
+            return self._fail(400, "Invalid Content-Length")
+        max_body = int(os.getenv("SSO_MAX_BODY_BYTES", str(10 * 1024 * 1024)))
+        if content_length < 0 or content_length > max_body:
+            self.close_connection = True
+            return self._fail(413, "Request body too large")
+        body = self.rfile.read(content_length)
         path = self.path.split("?")[0].rstrip("/")
         if self.command == "POST" and path == KICKOFF:
             user = (self.headers.get("Remote-User") or "").strip()
@@ -141,7 +150,15 @@ class Handler(BaseHTTPRequestHandler):
             up = socket.create_connection(("127.0.0.1", APP_PORT), timeout=20)
         except OSError:
             return self._fail(503, "워크플로 앱이 시작되는 중입니다.")
-        head = [self.requestline] + [f"{k}: {v}" for k, v in self.headers.items()]
+        safe_headers = []
+        for k, v in self.headers.items():
+            if k.lower() in HOP:
+                continue
+            if "\r" in k or "\n" in k or "\r" in v or "\n" in v:
+                up.close()
+                return self._fail(400, "Invalid header")
+            safe_headers.append(f"{k}: {v}")
+        head = [self.requestline.strip()] + safe_headers
         up.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
         pair = {up: self.connection, self.connection: up}
         try:
