@@ -1,6 +1,6 @@
 [project]
 name = "impala-per-user-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "Per-user (LDAP) Impala MCP server for Cloudera AI Agent Studio, via CAI SSO and Impala delegation, with Atlas and Ranger lookups"
 readme = "README.md"
 requires-python = ">=3.10"

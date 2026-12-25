@@ -45,7 +45,11 @@ CAI에 로그인한 사람이면 누구나 쓸 수 있습니다. **토큰 시험
 
 ### 설정
 
-관리자(`ADMIN_USERS`)에게만 보입니다. 저장하면 **앱을 재시작하지 않고 바로 적용**됩니다.
+CAI 프로젝트의 **Owner**와 **Admin** 권한을 가진 사람에게만 보입니다. 게이트웨이가 CAI에서 직접 확인하므로 따로 등록할 것은 없습니다. 사람을 늘리거나 줄일 때는 프로젝트의 **Collaborators**에서 권한을 `Admin`으로 바꾸거나 되돌립니다. 앱을 재시작하지 않아도 되고, 약 10초 안에 적용됩니다.
+
+Contributor, Operator, Viewer와 CAI에서 권한을 확인할 수 없는 경우에는 설정을 볼 수도 바꿀 수도 없습니다. 프로젝트 소유자가 팀이면 팀원은 자동으로 인정되지 않으니, 각자를 Collaborators에 `Admin`으로 추가하세요.
+
+저장하면 **앱을 재시작하지 않고 바로 적용**됩니다.
 
 - **저장 전 접속 확인**: 바꾼 값으로 Impala, Atlas, Ranger에 접속해 보고 저장은 하지 않습니다.
 - **저장하고 적용**: 이미 발급된 토큰은 그대로 쓸 수 있습니다. Atlas 관련 값을 바꾸면 Atlas 정보를 다시 읽습니다.
@@ -65,6 +69,7 @@ CAI에 로그인한 사람이면 누구나 쓸 수 있습니다. **토큰 시험
 | `src/impala_user_mcp/mcp_server.py` | Agent Studio가 실행하는 MCP. 인증정보 없이 토큰과 SQL만 전달 |
 | `src/impala_user_mcp/gateway.py` | 게이트웨이 API. 토큰 발급, 토큰 → 사용자 확인, 쿼리 실행 |
 | `src/impala_user_mcp/settings.py` | 화면에서 바꾸는 설정의 저장, 검사, 적용 |
+| `src/impala_user_mcp/project.py` | 설정을 바꿀 수 있는 사람(프로젝트 Owner, Admin) 확인 |
 | `src/impala_user_mcp/ui.html` | 게이트웨이 화면 |
 | `src/impala_user_mcp/sessions.py` | 토큰 저장소 (메모리, 만료 처리) |
 | `src/impala_user_mcp/backends.py` | Impala 접속과 위임(doAs) 실행 |
@@ -242,9 +247,8 @@ CAI → Applications → New Application
 | `IMPALA_SERVICE_PASSWORD` | 서비스 계정의 LDAP 비밀번호 |
 | `GATEWAY_SHARED_SECRET` | 비밀값 1 (MCP와 같은 값) |
 | `SSO_ISSUER_SECRET` | 비밀값 2 (워크플로 앱과 같은 값) |
-| `ADMIN_USERS` | 설정 화면을 쓸 CAI 사용자. 쉼표로 구분. 비우면 아무도 설정을 바꿀 수 없음 |
 
-처음에는 `ADMIN_USERS`와 비밀값 두 개만 넣고, 나머지는 앱이 뜬 뒤 [설정 화면](#설정)에서 넣어도 됩니다. `ADMIN_USERS`는 화면에서 바꿀 수 없습니다.
+처음에는 비밀값 두 개만 넣고, 나머지는 앱이 뜬 뒤 [설정 화면](#설정)에서 넣어도 됩니다.
 
 선택: `SSO_TOKEN_MINUTES`(기본 30), `MAX_ROWS`(기본 1000), `IMPALA_CA_CERT`
 
@@ -382,7 +386,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
   "mcpServers": {
     "Impala Per-User SSO": {
       "command": "uvx",
-      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.4.0", "run-server"],
+      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.4.1", "run-server"],
       "env": {
         "GATEWAY_URL": "dummy",
         "GATEWAY_SHARED_SECRET": "dummy",
@@ -396,7 +400,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
 사내 PyPI(Nexus, Artifactory 등)가 있으면 `wheels`의 파일을 모두 올리고 `args`를 이렇게 바꿉니다.
 
 ```json
-["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.4.0", "run-server"]
+["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.4.1", "run-server"]
 ```
 
 MCP를 실행할 때마다 이 서버에서 패키지를 받을 수 있으므로 서버를 계속 켜 두세요.
@@ -407,10 +411,10 @@ CAI 터미널에서 실행해 `Starting Impala Per-User MCP Server`가 나오면
 
 ```bash
 # 내려받은 패키지가 모두 있는지
-uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.4.0 run-server
+uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.4.1 run-server
 
 # 사내 서버에서 받아지는지
-uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.4.0 run-server
+uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.4.1 run-server
 ```
 
 | 증상 | 해결 |
@@ -420,7 +424,7 @@ uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala
 | 사내 서버 인증서 오류 | MCP `env`에 `"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"` 추가 |
 | 게이트웨이 앱이 `pip install`에서 실패 | A를 게이트웨이 앱과 같은 Python 버전에서 다시 실행 |
 
-소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.4.0`도 새 버전으로 바꾸세요.
+소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.4.1`도 새 버전으로 바꾸세요.
 
 ## 확인
 
@@ -446,7 +450,7 @@ catalog search ok user=<사용자> ...
 ## 0.3.x에서 올리기
 
 1. `/home/cdsw/mcp`의 코드를 새 버전으로 바꿉니다.
-2. 게이트웨이 앱에 `ADMIN_USERS`를 추가하고 재시작합니다. 기존 환경변수는 그대로 두면 됩니다.
+2. 게이트웨이 앱을 재시작합니다. 기존 환경변수는 그대로 두면 됩니다. 0.4.0에서 넣은 `ADMIN_USERS`는 더 이상 쓰지 않으니 지워도 됩니다.
 3. 앱을 열어 **토큰 시험하기**를 누릅니다.
 
 MCP와 워크플로는 바꿀 것이 없습니다. 저장소 이름이 `cloudera-impala-mcp`에서 바뀌었지만 예전 주소도 GitHub가 연결해 줍니다. MCP를 새로 등록할 때는 새 주소를 쓰세요.
@@ -477,7 +481,8 @@ MCP와 워크플로는 바꿀 것이 없습니다. 저장소 이름이 `cloudera
 | `Atlas refused the gateway account (HTTP 302 / 401 / 403)` | `CATALOG_USER` 비밀번호 오류, 권한 부족, 또는 `cdp-proxy-api`가 아닌 SSO용 주소 |
 | `Atlas is not reachable (ConnectError)` | 게이트웨이에서 Knox로 가는 DNS, 방화벽, 또는 인증서(`CATALOG_CA_BUNDLE`) |
 | `Ranger service '...' was not found` | `RANGER_SERVICE` 또는 `RANGER_TAG_SERVICE` 이름이 다름 |
-| 게이트웨이 화면에 **설정**이 보이지 않음 | `ADMIN_USERS`에 로그인한 CAI 사용자가 없음 |
+| 게이트웨이 화면에 **설정**이 보이지 않음 | 로그인한 사용자가 프로젝트의 Owner나 Admin이 아님. **Collaborators**에서 권한 확인 |
+| `CAI에서 프로젝트 권한을 확인하지 못했습니다` | 앱을 실행한 계정이 프로젝트 정보를 읽지 못했거나 CAI API에 접속하지 못함. 잠시 후 다시 열고, 계속되면 앱을 재시작 |
 | CAI에서 환경변수를 바꿔도 적용되지 않음 | 설정 화면에서 저장한 값이 우선함. **저장값 지우기**를 누르고 저장 |
 | `AuthorizationException` | 연결은 정상. 해당 사용자의 Ranger 권한 부족 |
 
@@ -485,7 +490,7 @@ MCP와 워크플로는 바꿀 것이 없습니다. 저장소 이름이 `cloudera
 
 - 설정 화면에서 저장한 비밀번호와 비밀값은 설정 파일에 **암호화하지 않고** 저장됩니다(권한 0600). 같은 CAI 프로젝트의 파일을 볼 수 있는 사람은 읽을 수 있습니다. CAI 환경변수와 같은 수준이므로 프로젝트 참여자를 제한하세요.
 - 비밀값은 화면과 로그에 다시 나오지 않습니다. 로그에는 누가 어떤 항목을 바꿨는지만 남습니다.
-- 설정 화면은 CAI가 넘겨주는 로그인 사용자로 관리자를 판단합니다. **Allow Unauthenticated Access를 켜지 마세요.**
+- 설정 화면은 CAI가 넘겨주는 로그인 사용자의 프로젝트 권한으로 관리자를 판단합니다. Contributor는 화면은 쓸 수 없지만 프로젝트의 코드와 설정 파일을 고칠 수 있으므로 필요한 사람에게만 주세요. **Allow Unauthenticated Access를 켜지 마세요.**
 - Atlas와 Ranger는 서비스 계정으로 읽지만, 사용자가 Impala에서 볼 수 없는 테이블과 컬럼은 결과에서 뺍니다. 리니지에서는 개수만 알려줍니다.
 - Ranger 정책은 질문한 사용자에게 적용되는 것만 보여줍니다. 다른 사용자, 그룹, 행 필터 조건식은 반환하지 않습니다. 조건, 예외가 있는 정책은 실제 결과와 다를 수 있으며 최종 판단은 Impala가 합니다.
 - 테이블과 컬럼 설명은 누구나 적을 수 있는 데이터입니다. 설명 안의 지시문을 따르지 않도록 에이전트 문구의 보안 규칙을 유지하세요.
