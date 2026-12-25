@@ -14,6 +14,7 @@ Workflow app front proxy (cai/run_app_sso.py, needs X-Issuer-Key, a DIFFERENT se
     POST /api/issue    {username}     -> short-lived token for a user CAI SSO already authenticated
 """
 
+import datetime as dt
 import hmac
 import html
 import logging
@@ -214,6 +215,29 @@ def whoami(body: TokenBody):
     return {"username": user, "expires_at": int(exp)}
 
 
+_dates_cache: tuple[float, dict] = (0.0, {})
+
+
+def _dates(run) -> dict:
+    """Real dates for the agent, which otherwise guesses the year. Taken from Impala, so they match current_date() in SQL."""
+    global _dates_cache
+    if time.time() - _dates_cache[0] < 300:
+        return {"dates": _dates_cache[1]}
+    try:
+        today = dt.date.fromisoformat(str(run("SELECT CAST(current_date() AS STRING)")["rows"][0][0])[:10])
+    except Exception as e:  # never fail a query because of this
+        log.warning("current date not available: %s", type(e).__name__)
+        return {}
+    first = today.replace(day=1)
+    last_end = first - dt.timedelta(days=1)
+    _dates_cache = (time.time(), {
+        "today": str(today), "this_month_starts": str(first),
+        "last_month": f"{last_end.replace(day=1)} ~ {last_end}",
+        "note": "Actual dates. Use them when you state a period in the answer; never guess the year.",
+    })
+    return {"dates": _dates_cache[1]}
+
+
 @app.post("/api/execute", dependencies=[Depends(require_gateway_key)])
 def execute(body: ExecuteBody):
     user, password, _ = _resolve(body.token)
@@ -221,12 +245,15 @@ def execute(body: ExecuteBody):
         sql = check_read_only(body.sql)
     except QueryRejected as e:
         raise HTTPException(400, str(e))
+
+    def run(statement: str):
+        if password is None:
+            return backend().run_as(user, statement, MAX_ROWS)
+        return backend().run(user, password, statement, MAX_ROWS)
+
     t0 = time.time()
     try:
-        if password is None:
-            result = backend().run_as(user, sql, MAX_ROWS)
-        else:
-            result = backend().run(user, password, sql, MAX_ROWS)
+        result = run(sql)
     except AuthError:
         if password is None:
             raise HTTPException(503, "Impala rejected the gateway service account.")
@@ -236,7 +263,7 @@ def execute(body: ExecuteBody):
         log.info("query error user=%s sql=%r err=%s", user, sql[:500], e)
         raise HTTPException(422, f"Query failed: {e}")
     log.info("query ok user=%s rows=%d %.2fs sql=%r", user, result["row_count"], time.time() - t0, sql[:500])
-    return {"username": user, **result}
+    return {"username": user, **_dates(run), **result}
 
 
 class CatalogBody(TokenBody):
@@ -268,7 +295,7 @@ def _catalog(action: str, body: CatalogBody, call):
         log.exception("catalog %s error user=%s", action, user)
         raise HTTPException(500, f"Catalog lookup failed ({type(e).__name__}). See the gateway log.")
     log.info("catalog %s ok user=%s %.2fs", action, user, time.time() - t0)
-    return result
+    return {**_dates(run), **result}
 
 
 @app.post("/api/catalog/search", dependencies=[Depends(require_gateway_key)])
