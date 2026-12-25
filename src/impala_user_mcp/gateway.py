@@ -1,7 +1,7 @@
 """CDP Login Gateway (runs as a CAI Application).
 
 Browser (end user, behind CAI SSO):
-    GET  /         connection test for the signed-in user, and settings for ADMIN_USERS
+    GET  /         connection test for the signed-in user, and settings for the CAI project's Owner and Admins
     *    /api/ui/* used by that page
     GET  /ldap     login form (username pre-filled from the CAI `Remote-User` header)
     POST /login    verify LDAP credentials against Impala -> issue session token
@@ -33,7 +33,7 @@ from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from . import settings
+from . import project, settings
 from .backends import AuthError, get_backend
 from .catalog import Catalog, CatalogError, NotConfigured
 from .sessions import LoginRateLimiter, SessionStore
@@ -50,7 +50,6 @@ def _env_bool(name: str, default: str) -> bool:
 
 SSO_USER_HEADER = os.getenv("SSO_USER_HEADER", "Remote-User")
 ENFORCE_SSO_USER_MATCH = _env_bool("ENFORCE_SSO_USER_MATCH", "true")
-ADMIN_USERS = {u.strip().lower() for u in os.getenv("ADMIN_USERS", "").split(",") if u.strip()}  # environment only
 APP_NAME = "CDP Login Gateway"
 
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,127}")
@@ -198,8 +197,13 @@ def ui_user(request: Request) -> str:
 
 
 def ui_admin(user: str = Depends(ui_user)) -> str:
-    if user.lower() not in ADMIN_USERS:
-        raise HTTPException(403, "설정을 바꿀 권한이 없습니다.")
+    try:
+        allowed = user in project.admins()
+    except project.ProjectError as e:
+        log.error("project permissions not read: %s", e)
+        raise HTTPException(503, str(e))
+    if not allowed:
+        raise HTTPException(403, "설정은 CAI 프로젝트의 Owner와 Admin만 바꿀 수 있습니다.")
     return user
 
 
@@ -212,8 +216,13 @@ def _version() -> str:
 
 @app.get("/api/ui/state")
 def ui_state(user: str = Depends(ui_user)):
-    admin = user.lower() in ADMIN_USERS
-    out = {"user": user, "admin": admin, "admins_set": bool(ADMIN_USERS), "version": _version(),
+    admin, error = False, ""
+    try:
+        admin = user in project.admins()
+    except project.ProjectError as e:
+        log.error("project permissions not read: %s", e)
+        error = str(e)
+    out = {"user": user, "admin": admin, "admin_error": error, "version": _version(),
            "atlas": {"configured": bool(getenv("ATLAS_URL")), **catalog.status()}}
     if admin:
         out |= {"revision": settings.store.revision, "fields": settings.public()}

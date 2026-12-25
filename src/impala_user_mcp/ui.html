@@ -180,7 +180,8 @@ async function load() {
   $('who').replaceChildren('CAI 로그인 ', el('b', {textContent: state.user}), state.admin ? ' (관리자)' : '');
   $('ttl').textContent = `${state.user} 계정으로 접속을 시험합니다`;
   $('t-set').hidden = !state.admin; atlas(state.atlas);
-  if (state.admin) form();
+  if (state.admin) form(); else show('test');
+  if (state.admin_error) note($('result'), state.admin_error + ' 설정은 잠시 후 다시 열어 주세요.', 'bad');
 }
 $('t-test').onclick = () => show('test'); $('t-set').onclick = () => show('set');
 document.querySelector('nav').onkeydown = e => { if (/^Arrow(Left|Right)$/.test(e.key) && state.admin) { const o = $('p-set').hidden ? 'set' : 'test'; show(o); $('t-' + o).focus(); } };
