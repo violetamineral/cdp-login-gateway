@@ -15,16 +15,19 @@ Agent Studio 워크플로에서 질문한 사람을 **CAI 로그인(SSO)으로 �
   │ ③ 토큰을 대화 context에 자동 첨부
   ▼
 Agent Studio 워크플로 모델 ── MCP (run-server)
-                              │ ④ 토큰 + SQL
+                              │ ④ 토큰 + 검색어 또는 SQL
                               ▼
 게이트웨이 앱 impala-login (impala_user_mcp.gateway)
   │ ⑤ 서비스 계정으로 접속, impala.doas.user = 질문한 사용자
   ▼
 Impala (CDW) ── Ranger 권한은 질문한 사용자 기준
+
+게이트웨이는 Atlas(용어, 테이블, 태그)와 Ranger(정책)도 읽기 전용으로 조회합니다.
+질문 순서: Atlas에서 정의와 테이블 찾기 → SQL 작성 → Impala 실행
 ```
 
 Agent Studio는 접속한 사용자를 MCP에 전달하지 않습니다. 그래서 배포된 워크플로 앱 앞에 작은 프록시를 두어 사용자를 확인합니다.
-Agent Studio의 Test 화면은 이 프록시를 거치지 않으므로 **배포된 앱에서만** 동작합니다.
+Agent Studio의 Test 화면은 이 프록시를 거치지 않아 토큰이 없으므로 **배포된 앱에서만** 동작합니다.
 
 ## 파일
 
@@ -50,6 +53,107 @@ MCP 도구 (모두 읽기 전용)
 | `get_my_access` | 질문한 사용자에게 적용되는 Ranger 정책 (허용, 거부, 마스킹, 행 필터 여부) |
 | `execute_query` | Impala SQL 실행. 결과에 오늘 날짜와 지난달 기간(Impala 기준)을 함께 반환 |
 | `whoami`, `list_databases`, `get_schema`, `describe_table` | 사용자, 데이터베이스, 테이블, 컬럼 확인 |
+
+## Atlas, Ranger 조회 함수
+
+Atlas와 Ranger를 조회하는 도구는 4개입니다. 모두 읽기 전용이고, 질문한 사용자가 Impala에서 볼 수 있는 테이블과 컬럼만 반환합니다.
+
+| MCP 도구 | 인자 | 게이트웨이 API | 읽는 곳 |
+|---|---|---|---|
+| `search_catalog` | `session_token`, `keywords`, `database`(선택) | `POST /api/catalog/search` | Atlas |
+| `get_table_catalog` | `session_token`, `tables` | `POST /api/catalog/tables` | Atlas |
+| `get_table_lineage` | `session_token`, `table` | `POST /api/catalog/lineage` | Atlas |
+| `get_my_access` | `session_token`, `table` | `POST /api/catalog/access` | Ranger, Atlas 태그 |
+
+- `session_token`은 SSO 프록시가 대화에 넣어 주는 `ius_`로 시작하는 값입니다.
+- 테이블 이름은 `db.table`로 씁니다. `db`를 빼면 `IMPALA_DATABASE`를 사용합니다.
+- 결과의 `dates`에는 오늘 날짜와 지난달 기간이 Impala 기준으로 들어 있습니다. 답변의 연도를 추측하지 않게 합니다.
+
+### search_catalog
+
+업무 용어로 정의, 테이블, 조인 경로를 한 번에 찾습니다. 데이터 질문에서 가장 먼저 호출합니다.
+
+```
+search_catalog(session_token, keywords="약정금액,고객,지난달", database="my_db")
+```
+
+`keywords`는 쉼표로 구분하며 최대 5개, 각 2글자 이상입니다. 이름이나 동의어가 정확히 같은 용어를 먼저 찾고, 없으면 테이블과 컬럼의 이름과 설명에서 찾습니다.
+
+| 결과 항목 | 내용 |
+|---|---|
+| `definitions` | 일치한 용어의 정의. 산식, 조건, 제외, 기준일을 SQL에 그대로 반영 (최대 8개) |
+| `related_terms` | 이름이 비슷한 용어 |
+| `tables` | 관련 테이블(최대 5개)과 조인에 필요한 테이블(최대 3개). 설명, 소유자, 태그, 컬럼 포함 |
+| `tables[].matched_by` | 찾은 이유. `term:용어`, `text:검색어`, `join`(연결용) |
+| `joins` | 테이블을 연결하는 조건(`on`)과 사용 지침(`note`) |
+| `more_tables` | 순위에서 밀린 다른 후보 테이블 |
+
+```json
+{
+  "definitions": [{"term": "약정금액", "definition": "산식: 체결금액 합계\n제외: 취소 건"}],
+  "tables": [{"table": "my_db.tb_a", "matched_by": ["term:약정금액"],
+              "columns": [{"name": "amt", "type": "bigint", "comment": "체결금액"}]}],
+  "joins": [{"on": "my_db.tb_a.x = my_db.tb_b.y", "note": "..."}]
+}
+```
+
+### get_table_catalog
+
+이미 아는 테이블의 상세 정보를 봅니다. `tables`에 쉼표로 최대 5개까지 넣습니다.
+
+- `tables`: 설명, 소유자, 태그, 용어, 컬럼(이름, 타입, 설명, 태그). 컬럼은 테이블마다 최대 80개
+- `in_atlas`: Atlas에 등록된 테이블인지 여부. 등록되지 않았어도 Impala의 컬럼은 반환
+- `not_found_or_no_access`: 없거나 권한이 없는 테이블
+
+### get_table_lineage
+
+테이블 하나의 데이터가 어디서 왔고 어디에 쓰이는지 봅니다. 앞뒤로 3단계까지 찾습니다.
+
+- `upstream`: 원천 테이블
+- `downstream`: 이 테이블을 사용하는 테이블
+- `hidden_no_access`: 사용자가 볼 수 없어 이름을 숨긴 테이블 수
+
+### get_my_access
+
+질문한 사용자에게 적용되는 Ranger 정책을 테이블 하나에 대해 봅니다. 권한 오류나 가려진 값의 이유를 설명할 때 씁니다. 다른 사용자의 권한은 조회할 수 없습니다.
+
+| 결과 항목 | 내용 |
+|---|---|
+| `visible_in_impala` | Impala에서 이 테이블이 보이는지 |
+| `allowed`, `denied` | 허용, 거부된 작업. 일부 컬럼이나 태그에만 적용되면 괄호로 표시 |
+| `masked_columns` | 마스킹되는 컬럼과 방식 |
+| `row_filter` | 행 필터 적용 여부. 조건식은 보여주지 않음 |
+| `conditional` | 조건, 예외, 유효기간이 있는 정책이 있어 실제 결과와 다를 수 있다는 안내 |
+| `tag_policies` | 태그 정책을 확인하지 못한 경우의 안내 |
+
+사용자가 직접 지정된 정책뿐 아니라 그룹, 역할, `public` 정책과 태그 정책도 함께 봅니다. 최종 판단은 항상 Impala가 합니다.
+
+### 내부에서 호출하는 API
+
+| 서비스 | API |
+|---|---|
+| Atlas | `v2/search/basic`, `v2/entity/bulk`, `v2/glossary`, `v2/glossary/{guid}/terms`, `v2/lineage/{guid}` |
+| Ranger | `public/v2/api/service/{서비스}/policy`, `xusers/users/userName/{사용자}`, `public/v2/api/roles/user/{사용자}` |
+
+Atlas의 검색 API만 `POST`이고 나머지는 `GET`입니다. Atlas나 Ranger를 변경하는 호출은 없습니다.
+
+### 정보를 새로 읽는 때
+
+| 정보 | 새로 읽는 때 |
+|---|---|
+| Atlas 테이블, 컬럼, 용어 | 게이트웨이를 시작할 때. 이후에는 `CATALOG_REFRESH_SECONDS`(기본 1시간)가 지난 뒤 첫 조회 때 뒤에서 새로 읽음 |
+| 리니지 | 조회할 때마다 |
+| 사용자가 볼 수 있는 테이블, 컬럼 | 1분 |
+| Ranger 정책, 사용자 그룹과 역할 | 5분 |
+| 실제 데이터 | 보관하지 않음. SQL은 매번 Impala에서 실행 |
+
+### 오류
+
+| HTTP | 뜻 |
+|---|---|
+| 401 | 토큰이 만료되었거나 `GATEWAY_SHARED_SECRET`이 다름 |
+| 422 | 검색어나 테이블 이름이 잘못되었거나, Atlas 또는 Ranger가 거부함. 이유는 오류 문구에 표시 |
+| 503 | `ATLAS_URL`, `RANGER_URL` 또는 계정이 설정되지 않음. Impala 조회는 계속 동작 |
 
 ## 준비물
 
@@ -122,7 +226,7 @@ Atlas와 Ranger를 함께 쓰려면 아래도 추가합니다. 넣지 않으면 
 | `CATALOG_REFRESH_SECONDS` | 보관한 Atlas 정보를 새로 읽는 주기 (기본 3600초) |
 | `GLOSSARY_HIDE_LABELS` | 용어의 긴 설명에서 에이전트에게 보내지 않을 줄의 이름 (쉼표 구분) |
 
-게이트웨이는 시작할 때 Atlas의 테이블, 컬럼, 용어를 모두 읽어 메모리에 보관하고, 이후 조회는 보관한 정보로 답합니다. 주기가 지나면 뒤에서 새로 읽으므로 사용자는 기다리지 않습니다. Atlas 변경을 바로 반영하려면 게이트웨이를 재시작합니다. 로그에 `atlas loaded tables=...`가 나오면 정상입니다.
+게이트웨이는 시작할 때 Atlas의 테이블, 컬럼, 용어를 모두 읽어 메모리에 보관하고, 이후 조회는 보관한 정보로 답합니다. 주기가 지난 뒤 첫 조회 때 뒤에서 새로 읽으며, 그 조회는 이전 정보로 답하므로 사용자는 기다리지 않습니다. Atlas 변경을 바로 반영하려면 게이트웨이를 재시작합니다. 로그에 `atlas loaded tables=...`가 나오면 정상입니다.
 
 Atlas 용어집은 이렇게 적혀 있을 때 가장 잘 동작합니다. 용어에는 관련 컬럼을 연결(assign)하고, 긴 설명에 `동의어: ...`, `산식: ...`, `조인: tb_a.x = tb_b.y`를 한 줄씩 적습니다. `조인`이 적힌 용어로 테이블 사이의 연결 경로를 찾습니다.
 
@@ -150,15 +254,17 @@ Agent Studio → Tools Catalog → MCP Servers → Register. 이름에는 괄호
 }
 ```
 
+등록한 뒤 도구 9개가 보이면 정상입니다.
+
 MCP는 격리된 환경에서 실행되어 로컬 경로(`/home/cdsw/...`)와 프로젝트의 API 키를 볼 수 없습니다.
 그래서 Git 주소로 등록하고 `CAI_API_KEY`를 따로 넣습니다.
 
 ### 5. 워크플로 만들기
 
-1. **Conversational 켜기, Manager Agent 끄기**
-2. 에이전트를 만들고 4번의 MCP를 연결합니다. Role, Goal, Backstory는 [docs/agent-prompt.md](docs/agent-prompt.md)의 문구를 넣습니다. Atlas를 먼저 읽고 Impala를 조회하는 순서가 들어 있습니다.
+1. **Conversational 켜기, Manager Agent와 Task Planning 끄기**
+2. 에이전트를 만들고 4번의 MCP를 연결합니다. Role, Goal, Backstory, Max Iterations(15)는 [docs/agent-prompt.md](docs/agent-prompt.md)의 문구를 넣습니다. Atlas를 먼저 읽고 Impala를 조회하는 순서가 들어 있습니다.
 3. Add Tasks에서 대화 Task의 담당 에이전트를 지정합니다.
-4. Configure에서 실제 값을 넣습니다: `GATEWAY_URL`(`https://impala-login.<CAI 도메인>`), `GATEWAY_SHARED_SECRET`, `CAI_API_KEY`
+4. Configure에서 실제 값을 넣습니다: `GATEWAY_URL`(`https://impala-login.<CAI 도메인>`), `GATEWAY_SHARED_SECRET`, `CAI_API_KEY`. 타자로 치면 글자가 빠질 수 있으므로 복사해서 붙여넣습니다.
 5. Deploy
 
 ### 6. 워크플로 앱에 SSO 프록시 연결
@@ -286,11 +392,18 @@ uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala
 배포된 워크플로 앱에서 `지금 접속한 사용자와 데이터베이스 목록을 알려줘`라고 질문합니다.
 서로 다른 계정으로 질문해 사용자 이름과 보이는 데이터가 달라지면 정상입니다.
 
+Atlas와 Ranger는 이렇게 확인합니다.
+
+- 용어집에 있는 지표로 질문합니다. 실행 기록에 `search_catalog`가 먼저, `execute_query`가 나중에 나오면 정상입니다.
+- `<테이블> 테이블에 대한 내 권한과 마스킹 여부를 알려줘`라고 질문합니다. `get_my_access` 결과가 나오면 정상입니다.
+
 게이트웨이 앱의 Container Logs에는 다음과 같이 남습니다.
 
 ```
 sso token issued user=<사용자>
 query ok user=<사용자> rows=... sql=...
+atlas loaded tables=... columns=... terms=...
+catalog search ok user=<사용자> ...
 ```
 
 ## 0.2.0에서 올리기
@@ -306,6 +419,8 @@ query ok user=<사용자> rows=... sql=...
 | 증상 | 원인과 해결 |
 |---|---|
 | `gateway returned HTTP 302` | MCP에 `CAI_API_KEY`가 없거나 잘못됨 |
+| 도구 호출이 끝나지 않고 멈춤 | `GATEWAY_URL`에 오타가 있어 없는 서버에 접속 중. 주소를 다시 붙여넣기 |
+| `gateway returned HTTP 401 (no content-type)` | `CAI_API_KEY`가 틀렸거나 만료됨 |
 | `Request URL is missing an 'http://'` | `GATEWAY_URL`에 `https://`가 없거나 `dummy`가 그대로 남음 |
 | `Distribution not found at: file:///home/cdsw/...` | MCP를 로컬 경로로 등록함. Git 주소로 등록 |
 | 에이전트가 토큰이 없다고 답함 | Test 화면에서 실행했거나, 재배포로 6번 설정이 초기화됨 |
