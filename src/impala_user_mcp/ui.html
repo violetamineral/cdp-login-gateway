@@ -83,14 +83,14 @@ fieldset{border:0;margin:0;padding:0;min-width:0}
 
   <section id="p-set" role="tabpanel" aria-labelledby="t-set" hidden>
     <h1>접속 설정</h1>
-    <p class="mute">저장하면 앱을 재시작하지 않고 바로 적용됩니다. 여기서 저장한 값이 CAI 환경변수보다 우선합니다. 비밀값은 저장한 뒤 다시 보여주지 않습니다.</p>
+    <p class="mute">값을 넣고 저장하면 그 값으로 바로 접속합니다. 앱을 재시작하지 않습니다. 여기서 저장한 값이 CAI 환경변수보다 우선합니다. 비밀값은 저장한 뒤 다시 보여주지 않습니다.</p>
     <div id="smsg" aria-live="polite"></div>
     <div id="check" aria-live="polite"></div>
     <form id="form" autocomplete="off" novalidate></form>
   </section>
 </main>
 <div class="save" id="save" hidden><div><span id="cnt"></span>
-  <button class="btn" id="undo">취소</button><button class="btn" id="try">저장 전 접속 확인</button><button class="btn main" id="apply">저장하고 적용</button></div></div>
+  <button class="btn" id="undo">취소</button><button class="btn" id="try">접속 확인</button><button class="btn main" id="apply">저장하고 접속</button></div></div>
 
 <script nonce="__NONCE__">
 const $ = id => document.getElementById(id);
@@ -113,7 +113,7 @@ async function api(path, body) {
 }
 async function busy(btn, text, fn) {
   const old = btn.textContent; btn.disabled = true; btn.textContent = text;
-  try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; if (state) bar(); }
 }
 const time = s => new Date(s * 1000).toLocaleString('ko-KR', {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'});
 const note = (box, text, kind) => box.replaceChildren(...(text ? [el('div', {className: 'msg ' + kind, textContent: text})] : []));
@@ -162,7 +162,8 @@ function error(n, text) {
   const i = $(n); if (!i) return; i.setAttribute('aria-invalid', !!text);
   const h = $(n + '-h'); h.querySelector('.err')?.remove(); if (text) h.append(el('div', {className: 'err', textContent: text}));
 }
-function bar() { const n = Object.keys(changes).length + resets.size; $('save').hidden = !n || $('p-set').hidden; $('cnt').textContent = `바꾼 항목 ${n}개`; }
+function bar() { const n = Object.keys(changes).length + resets.size; $('save').hidden = $('p-set').hidden;
+  $('cnt').textContent = n ? `바꾼 항목 ${n}개` : '바꾼 항목 없음'; $('undo').disabled = $('apply').disabled = !n; $('try').textContent = n ? '저장 전 접속 확인' : '접속 확인'; }
 function fail(e) {
   note($('smsg'), e.message, 'bad');
   for (const f of state.fields) error(f.name, e.errors?.[f.name]);
@@ -193,15 +194,17 @@ $('renew').onclick = e => busy(e.target, '읽는 중…', async () => { try { at
 $('undo').onclick = () => { note($('smsg')); $('check').replaceChildren(); reset(); };
 $('try').onclick = e => busy(e.target, '확인하는 중…', async () => {
   try { const r = await api('check', payload()); note($('smsg')); for (const f of state.fields) error(f.name);
-    $('check').replaceChildren(steps(r.steps, verdict(r.steps), '바꾼 값으로 시험했고, 아직 저장하지 않았습니다')); scrollTo({top: 0}); }
+    $('check').replaceChildren(steps(r.steps, verdict(r.steps), Object.keys(changes).length + resets.size ? '바꾼 값으로 시험했고, 아직 저장하지 않았습니다' : '지금 저장된 값으로 접속한 결과입니다')); scrollTo({top: 0}); }
   catch (x) { $('check').replaceChildren(); fail(x); }
 });
 $('form').onsubmit = e => { e.preventDefault(); };
-$('apply').onclick = e => busy(e.target, '적용하는 중…', async () => {
+$('apply').onclick = e => busy(e.target, '저장하고 접속하는 중…', async () => {
   try { const r = await api('settings', payload()); $('check').replaceChildren(); changes = {}; resets = new Set(); await load();
     const names = state.fields.filter(f => r.changed.includes(f.name)).map(f => f.label);
-    note($('smsg'), names.length ? `적용했습니다: ${names.join(', ')}` : '저장했습니다. 적용 중인 값은 그대로입니다.', 'ok'); scrollTo({top: 0}); }
-  catch (x) { fail(x); }
+    note($('smsg'), names.length ? `저장했습니다: ${names.join(', ')}` : '저장했습니다. 적용 중인 값은 그대로입니다.', 'ok'); scrollTo({top: 0}); }
+  catch (x) { fail(x); return; }
+  try { const r = await api('check', payload()); $('check').replaceChildren(steps(r.steps, verdict(r.steps), '저장한 값으로 접속한 결과입니다')); }
+  catch (x) { note($('check'), '저장은 되었지만 접속을 확인하지 못했습니다. ' + x.message, 'bad'); }
 });
 addEventListener('beforeunload', e => { if (Object.keys(changes).length + resets.size) e.preventDefault(); });
 load().then(() => show('test')).catch(x => { $('fatal').hidden = false; $('fatal').textContent = x.message; });

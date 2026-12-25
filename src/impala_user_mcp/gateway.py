@@ -248,6 +248,9 @@ def _check_impala(b, user: str) -> str:
     except Exception as e:
         if re.search(r"\b401\b|unauthori[sz]ed|authentication|credentials", str(e), re.I):
             raise AuthError from e
+        if isinstance(e, (AttributeError, OSError)):  # impyla hides a failed connection behind an AttributeError
+            log.warning("impala not reachable: %s", e)
+            raise RuntimeError("Impala에 연결하지 못했습니다. Coordinator 호스트와 포트를 확인하세요") from e
         raise
     return f"{user} 권한으로 접속했습니다"
 
