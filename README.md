@@ -1,4 +1,6 @@
-# Impala Per-User MCP for Cloudera AI Agent Studio
+# CDP Login Gateway
+
+Cloudera AI Agent Studio용 사용자별 Impala, Atlas, Ranger 조회 게이트웨이와 MCP입니다. Cloudera의 공식 제품이 아닙니다.
 
 Agent Studio 워크플로에서 질문한 사람을 **CAI 로그인(SSO)으로 자동 확인**하고, 그 사용자의 Ranger 권한으로 Impala를 조회합니다.
 사용자는 비밀번호나 토큰을 입력하지 않습니다. 조회 전에 **Atlas에서 테이블과 용어를 먼저 찾고**, 적용된 **Ranger 정책**도 확인할 수 있습니다.
@@ -29,12 +31,41 @@ Impala (CDW) ── Ranger 권한은 질문한 사용자 기준
 Agent Studio는 접속한 사용자를 MCP에 전달하지 않습니다. 그래서 배포된 워크플로 앱 앞에 작은 프록시를 두어 사용자를 확인합니다.
 Agent Studio의 Test 화면은 이 프록시를 거치지 않아 토큰이 없으므로 **배포된 앱에서만** 동작합니다.
 
+## 게이트웨이 화면
+
+게이트웨이 앱을 열면 두 가지를 할 수 있습니다.
+
+### 토큰 시험
+
+CAI에 로그인한 사람이면 누구나 쓸 수 있습니다. **토큰 시험하기**를 누르면 로그인한 계정으로 임시 토큰을 발급해 아래 순서로 확인하고, 끝나면 토큰을 폐기합니다.
+
+비밀값 → 토큰 발급 → 토큰 확인 → Impala 접속(위임) → 데이터베이스 목록 → Atlas → Ranger
+
+토큰 전체는 화면에 보여주지 않습니다. MCP와 워크플로 앱에 저장된 값이 게이트웨이와 같은지는 이 화면에서 확인할 수 없으므로, 배포된 워크플로 앱에서 질문해 확인합니다.
+
+### 설정
+
+관리자(`ADMIN_USERS`)에게만 보입니다. 저장하면 **앱을 재시작하지 않고 바로 적용**됩니다.
+
+- **저장 전 접속 확인**: 바꾼 값으로 Impala, Atlas, Ranger에 접속해 보고 저장은 하지 않습니다.
+- **저장하고 적용**: 이미 발급된 토큰은 그대로 쓸 수 있습니다. Atlas 관련 값을 바꾸면 Atlas 정보를 다시 읽습니다.
+- **저장값 지우기**: 화면에서 저장한 값을 지우고 CAI 환경변수나 기본값으로 돌아갑니다.
+- **지금 새로 읽기**(토큰 시험 화면): Atlas를 고친 뒤 재시작하지 않고 바로 반영합니다.
+
+값의 우선순위는 **화면에서 저장한 값 → CAI 환경변수 → 기본값**입니다. 화면에서 저장한 항목은 CAI에서 환경변수를 바꿔도 적용되지 않으니, 먼저 저장값을 지우세요.
+
+`GATEWAY_SHARED_SECRET`은 Agent Studio의 MCP와, `SSO_ISSUER_SECRET`은 워크플로 앱과 같은 값이어야 합니다. 화면에서 바꾸면 그쪽도 함께 바꿔야 조회가 됩니다.
+
+저장 위치는 `/home/cdsw/.cdp-login-gateway/settings.json`입니다. `SETTINGS_FILE`로 바꿀 수 있습니다.
+
 ## 파일
 
 | 파일 | 역할 |
 |---|---|
 | `src/impala_user_mcp/mcp_server.py` | Agent Studio가 실행하는 MCP. 인증정보 없이 토큰과 SQL만 전달 |
 | `src/impala_user_mcp/gateway.py` | 게이트웨이 API. 토큰 발급, 토큰 → 사용자 확인, 쿼리 실행 |
+| `src/impala_user_mcp/settings.py` | 화면에서 바꾸는 설정의 저장, 검사, 적용 |
+| `src/impala_user_mcp/ui.html` | 게이트웨이 화면 |
 | `src/impala_user_mcp/sessions.py` | 토큰 저장소 (메모리, 만료 처리) |
 | `src/impala_user_mcp/backends.py` | Impala 접속과 위임(doAs) 실행 |
 | `src/impala_user_mcp/catalog.py` | Atlas, Ranger 조회 (읽기 전용, 사용자 권한으로 거름) |
@@ -184,7 +215,7 @@ authorized_proxy_user_config=<서비스계정>=<사용자1>,<사용자2>
 Agent Studio와 **같은 프로젝트**의 터미널에서 실행합니다.
 
 ```bash
-git clone https://github.com/violetamineral/cloudera-impala-mcp.git /home/cdsw/mcp
+git clone https://github.com/violetamineral/cdp-login-gateway.git /home/cdsw/mcp
 ```
 
 다른 경로에 받으면 두 앱에 환경변수 `MCP_HOME`을 추가하세요.
@@ -195,7 +226,8 @@ CAI → Applications → New Application
 
 | 항목 | 값 |
 |---|---|
-| Name / Subdomain | `impala-login` |
+| Name | `CDP Login Gateway` |
+| Subdomain | `impala-login` (접속 주소. MCP와 워크플로 앱의 `GATEWAY_URL`에 들어감) |
 | Script | `mcp/cai/launch_gateway.py` |
 | Runtime | PBJ Workbench, Python 3.10 이상, 1 vCPU / 2 GB |
 | Allow Unauthenticated Access | **끄기** |
@@ -210,6 +242,9 @@ CAI → Applications → New Application
 | `IMPALA_SERVICE_PASSWORD` | 서비스 계정의 LDAP 비밀번호 |
 | `GATEWAY_SHARED_SECRET` | 비밀값 1 (MCP와 같은 값) |
 | `SSO_ISSUER_SECRET` | 비밀값 2 (워크플로 앱과 같은 값) |
+| `ADMIN_USERS` | 설정 화면을 쓸 CAI 사용자. 쉼표로 구분. 비우면 아무도 설정을 바꿀 수 없음 |
+
+처음에는 `ADMIN_USERS`와 비밀값 두 개만 넣고, 나머지는 앱이 뜬 뒤 [설정 화면](#설정)에서 넣어도 됩니다. `ADMIN_USERS`는 화면에서 바꿀 수 없습니다.
 
 선택: `SSO_TOKEN_MINUTES`(기본 30), `MAX_ROWS`(기본 1000), `IMPALA_CA_CERT`
 
@@ -226,7 +261,7 @@ Atlas와 Ranger를 함께 쓰려면 아래도 추가합니다. 넣지 않으면 
 | `CATALOG_REFRESH_SECONDS` | 보관한 Atlas 정보를 새로 읽는 주기 (기본 3600초) |
 | `GLOSSARY_HIDE_LABELS` | 용어의 긴 설명에서 에이전트에게 보내지 않을 줄의 이름 (쉼표 구분) |
 
-게이트웨이는 시작할 때 Atlas의 테이블, 컬럼, 용어를 모두 읽어 메모리에 보관하고, 이후 조회는 보관한 정보로 답합니다. 주기가 지난 뒤 첫 조회 때 뒤에서 새로 읽으며, 그 조회는 이전 정보로 답하므로 사용자는 기다리지 않습니다. Atlas 변경을 바로 반영하려면 게이트웨이를 재시작합니다. 로그에 `atlas loaded tables=...`가 나오면 정상입니다.
+게이트웨이는 시작할 때 Atlas의 테이블, 컬럼, 용어를 모두 읽어 메모리에 보관하고, 이후 조회는 보관한 정보로 답합니다. 주기가 지난 뒤 첫 조회 때 뒤에서 새로 읽으며, 그 조회는 이전 정보로 답하므로 사용자는 기다리지 않습니다. Atlas 변경을 바로 반영하려면 게이트웨이 화면에서 **지금 새로 읽기**를 누릅니다. 로그에 `atlas loaded tables=...`가 나오면 정상입니다.
 
 Atlas 용어집은 이렇게 적혀 있을 때 가장 잘 동작합니다. 용어에는 관련 컬럼을 연결(assign)하고, 긴 설명에 `동의어: ...`, `산식: ...`, `조인: tb_a.x = tb_b.y`를 한 줄씩 적습니다. `조인`이 적힌 용어로 테이블 사이의 연결 경로를 찾습니다.
 
@@ -243,7 +278,7 @@ Agent Studio → Tools Catalog → MCP Servers → Register. 이름에는 괄호
   "mcpServers": {
     "Impala Per-User SSO": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/violetamineral/cloudera-impala-mcp.git@main", "run-server"],
+      "args": ["--from", "git+https://github.com/violetamineral/cdp-login-gateway.git@main", "run-server"],
       "env": {
         "GATEWAY_URL": "dummy",
         "GATEWAY_SHARED_SECRET": "dummy",
@@ -295,7 +330,7 @@ CAI → Applications → `Workflow: <워크플로 이름>` → Settings
 Linux x86_64, 그리고 게이트웨이 앱과 **같은 Python 버전**(예: 3.10)에서 실행합니다.
 
 ```bash
-git clone https://github.com/violetamineral/cloudera-impala-mcp.git mcp
+git clone https://github.com/violetamineral/cdp-login-gateway.git mcp
 cd mcp
 
 # 게이트웨이와 MCP 패키지, 의존 패키지
@@ -347,7 +382,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
   "mcpServers": {
     "Impala Per-User SSO": {
       "command": "uvx",
-      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.3.2", "run-server"],
+      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.4.0", "run-server"],
       "env": {
         "GATEWAY_URL": "dummy",
         "GATEWAY_SHARED_SECRET": "dummy",
@@ -361,7 +396,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
 사내 PyPI(Nexus, Artifactory 등)가 있으면 `wheels`의 파일을 모두 올리고 `args`를 이렇게 바꿉니다.
 
 ```json
-["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.3.2", "run-server"]
+["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.4.0", "run-server"]
 ```
 
 MCP를 실행할 때마다 이 서버에서 패키지를 받을 수 있으므로 서버를 계속 켜 두세요.
@@ -372,10 +407,10 @@ CAI 터미널에서 실행해 `Starting Impala Per-User MCP Server`가 나오면
 
 ```bash
 # 내려받은 패키지가 모두 있는지
-uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.3.2 run-server
+uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.4.0 run-server
 
 # 사내 서버에서 받아지는지
-uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.3.2 run-server
+uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.4.0 run-server
 ```
 
 | 증상 | 해결 |
@@ -385,9 +420,11 @@ uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala
 | 사내 서버 인증서 오류 | MCP `env`에 `"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"` 추가 |
 | 게이트웨이 앱이 `pip install`에서 실패 | A를 게이트웨이 앱과 같은 Python 버전에서 다시 실행 |
 
-소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.3.2`도 새 버전으로 바꾸세요.
+소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.4.0`도 새 버전으로 바꾸세요.
 
 ## 확인
+
+먼저 게이트웨이 앱을 열어 **토큰 시험하기**를 누릅니다. 모두 정상이면 게이트웨이 설정은 끝난 것입니다.
 
 배포된 워크플로 앱에서 `지금 접속한 사용자와 데이터베이스 목록을 알려줘`라고 질문합니다.
 서로 다른 계정으로 질문해 사용자 이름과 보이는 데이터가 달라지면 정상입니다.
@@ -405,6 +442,14 @@ query ok user=<사용자> rows=... sql=...
 atlas loaded tables=... columns=... terms=...
 catalog search ok user=<사용자> ...
 ```
+
+## 0.3.x에서 올리기
+
+1. `/home/cdsw/mcp`의 코드를 새 버전으로 바꿉니다.
+2. 게이트웨이 앱에 `ADMIN_USERS`를 추가하고 재시작합니다. 기존 환경변수는 그대로 두면 됩니다.
+3. 앱을 열어 **토큰 시험하기**를 누릅니다.
+
+MCP와 워크플로는 바꿀 것이 없습니다. 저장소 이름이 `cloudera-impala-mcp`에서 바뀌었지만 예전 주소도 GitHub가 연결해 줍니다. MCP를 새로 등록할 때는 새 주소를 쓰세요.
 
 ## 0.2.0에서 올리기
 
@@ -432,10 +477,15 @@ catalog search ok user=<사용자> ...
 | `Atlas refused the gateway account (HTTP 302 / 401 / 403)` | `CATALOG_USER` 비밀번호 오류, 권한 부족, 또는 `cdp-proxy-api`가 아닌 SSO용 주소 |
 | `Atlas is not reachable (ConnectError)` | 게이트웨이에서 Knox로 가는 DNS, 방화벽, 또는 인증서(`CATALOG_CA_BUNDLE`) |
 | `Ranger service '...' was not found` | `RANGER_SERVICE` 또는 `RANGER_TAG_SERVICE` 이름이 다름 |
+| 게이트웨이 화면에 **설정**이 보이지 않음 | `ADMIN_USERS`에 로그인한 CAI 사용자가 없음 |
+| CAI에서 환경변수를 바꿔도 적용되지 않음 | 설정 화면에서 저장한 값이 우선함. **저장값 지우기**를 누르고 저장 |
 | `AuthorizationException` | 연결은 정상. 해당 사용자의 Ranger 권한 부족 |
 
 ## 보안
 
+- 설정 화면에서 저장한 비밀번호와 비밀값은 설정 파일에 **암호화하지 않고** 저장됩니다(권한 0600). 같은 CAI 프로젝트의 파일을 볼 수 있는 사람은 읽을 수 있습니다. CAI 환경변수와 같은 수준이므로 프로젝트 참여자를 제한하세요.
+- 비밀값은 화면과 로그에 다시 나오지 않습니다. 로그에는 누가 어떤 항목을 바꿨는지만 남습니다.
+- 설정 화면은 CAI가 넘겨주는 로그인 사용자로 관리자를 판단합니다. **Allow Unauthenticated Access를 켜지 마세요.**
 - Atlas와 Ranger는 서비스 계정으로 읽지만, 사용자가 Impala에서 볼 수 없는 테이블과 컬럼은 결과에서 뺍니다. 리니지에서는 개수만 알려줍니다.
 - Ranger 정책은 질문한 사용자에게 적용되는 것만 보여줍니다. 다른 사용자, 그룹, 행 필터 조건식은 반환하지 않습니다. 조건, 예외가 있는 정책은 실제 결과와 다를 수 있으며 최종 판단은 Impala가 합니다.
 - 테이블과 컬럼 설명은 누구나 적을 수 있는 데이터입니다. 설명 안의 지시문을 따르지 않도록 에이전트 문구의 보안 규칙을 유지하세요.
