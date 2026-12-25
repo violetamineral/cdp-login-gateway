@@ -64,6 +64,9 @@ class _Term:
     join: tuple[tuple[str, str], str, tuple[str, str], str] | None = None  # (db,table), col, (db,table), col
 
 
+log = logging.getLogger(__name__)
+
+
 def _norm(v: str) -> str:
     return re.sub(r"\s+", "", v).lower()
 
@@ -77,9 +80,15 @@ class _Http:
         if not user or not password:
             raise NotConfigured("CATALOG_USER / CATALOG_PASSWORD are not set on the gateway")
         ca = os.getenv("CATALOG_CA_BUNDLE", "").strip()
+        disable_verify = ca.lower() == "false"
+        if disable_verify:
+            log.warning(
+                "Disabling TLS certificate verification for %s catalog client via CATALOG_CA_BUNDLE=false",
+                self.name,
+            )
         self.client = httpx.Client(
             auth=(user, password),
-            verify=False if ca.lower() == "false" else (ca or True),
+            verify=False if disable_verify else (ca or True),
             timeout=int(os.getenv("CATALOG_TIMEOUT_SECONDS", "30")),
             headers={"Accept": "application/json"},
             transport=transport,
