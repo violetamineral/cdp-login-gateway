@@ -48,7 +48,7 @@ MCP 도구 (모두 읽기 전용)
 | `get_table_catalog` | 이미 아는 테이블(최대 5개)의 Atlas 상세 |
 | `get_table_lineage` | 테이블의 원천과 사용처 |
 | `get_my_access` | 질문한 사용자에게 적용되는 Ranger 정책 (허용, 거부, 마스킹, 행 필터 여부) |
-| `execute_query` | Impala SQL 실행 |
+| `execute_query` | Impala SQL 실행. 결과에 오늘 날짜와 지난달 기간(Impala 기준)을 함께 반환 |
 | `whoami`, `list_databases`, `get_schema`, `describe_table` | 사용자, 데이터베이스, 테이블, 컬럼 확인 |
 
 ## 준비물
@@ -241,7 +241,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
   "mcpServers": {
     "Impala Per-User SSO": {
       "command": "uvx",
-      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.3.1", "run-server"],
+      "args": ["--no-index", "--find-links", "http://<사내서버>:8099/", "--from", "impala-per-user-mcp==0.3.2", "run-server"],
       "env": {
         "GATEWAY_URL": "dummy",
         "GATEWAY_SHARED_SECRET": "dummy",
@@ -255,7 +255,7 @@ python3 -m http.server 8099 --directory /경로/mcp/wheels
 사내 PyPI(Nexus, Artifactory 등)가 있으면 `wheels`의 파일을 모두 올리고 `args`를 이렇게 바꿉니다.
 
 ```json
-["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.3.1", "run-server"]
+["--default-index", "https://<사내 PyPI>/simple", "--from", "impala-per-user-mcp==0.3.2", "run-server"]
 ```
 
 MCP를 실행할 때마다 이 서버에서 패키지를 받을 수 있으므로 서버를 계속 켜 두세요.
@@ -266,10 +266,10 @@ CAI 터미널에서 실행해 `Starting Impala Per-User MCP Server`가 나오면
 
 ```bash
 # 내려받은 패키지가 모두 있는지
-uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.3.1 run-server
+uvx --offline --no-index --find-links /home/cdsw/mcp/wheels --from impala-per-user-mcp==0.3.2 run-server
 
 # 사내 서버에서 받아지는지
-uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.3.1 run-server
+uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala-per-user-mcp==0.3.2 run-server
 ```
 
 | 증상 | 해결 |
@@ -279,7 +279,7 @@ uvx --no-cache --no-index --find-links http://<사내서버>:8099/ --from impala
 | 사내 서버 인증서 오류 | MCP `env`에 `"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"` 추가 |
 | 게이트웨이 앱이 `pip install`에서 실패 | A를 게이트웨이 앱과 같은 Python 버전에서 다시 실행 |
 
-소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.3.1`도 새 버전으로 바꾸세요.
+소스를 수정했다면 `pyproject.toml`의 버전을 올리고 A부터 다시 한 뒤, 등록 내용의 `0.3.2`도 새 버전으로 바꾸세요.
 
 ## 확인
 
