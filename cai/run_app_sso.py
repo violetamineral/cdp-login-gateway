@@ -4,7 +4,8 @@ Browser -> CAI SSO (adds Remote-User) -> this proxy on $CDSW_APP_PORT -> origina
 Only the kickoff request is changed: a short-lived token for the signed-in user, issued by the
 login gateway, is added to the conversation context. Everything else is passed through untouched.
 
-Env: GATEWAY_URL, SSO_ISSUER_SECRET, CAI_API_KEY (default CDSW_APIV2_KEY), GATEWAY_CA_BUNDLE (optional).
+Env: GATEWAY_URL, SSO_ISSUER_SECRET, CAI_API_KEY (default CDSW_APIV2_KEY).
+GATEWAY_CA_BUNDLE is optional: without it the CA file that CAI provides is used.
 Keep "Allow Unauthenticated Access" OFF, or Remote-User cannot be trusted.
 Only the standard library is used, so it runs in the Agent Studio runtime as is.
 """
@@ -34,13 +35,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # a redirect means the CAI proxy wants a login: report it, never follow with the key
 
 
+def ca_file():
+    """GATEWAY_CA_BUNDLE as given, else the CA file CAI sets or the system one, else Python's default (None)."""
+    if os.getenv("GATEWAY_CA_BUNDLE"):
+        return os.environ["GATEWAY_CA_BUNDLE"]
+    found = (os.getenv("REQUESTS_CA_BUNDLE", ""), "/etc/ssl/certs/ca-certificates.crt")
+    return next((p for p in found if os.path.isfile(p)), None)
+
+
 def issue_token(user):
     url = os.environ["GATEWAY_URL"].rstrip("/") + "/api/issue"
     headers = {"Content-Type": "application/json", "X-Issuer-Key": os.environ["SSO_ISSUER_SECRET"]}
     key = os.getenv("CAI_API_KEY") or os.getenv("CDSW_APIV2_KEY")
     if key:
         headers["Authorization"] = "Bearer " + key
-    ctx = ssl.create_default_context(cafile=os.getenv("GATEWAY_CA_BUNDLE") or None)
+    ctx = ssl.create_default_context(cafile=ca_file())
     opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ctx))
     req = urllib.request.Request(url, json.dumps({"username": user}).encode(), headers)
     with opener.open(req, timeout=20) as r:
