@@ -316,8 +316,9 @@ CAI → Applications → `Workflow: <워크플로 이름>` → Settings
 | 환경변수 | 값 |
 |---|---|
 | `GATEWAY_URL` | `https://impala-login.<CAI 도메인>` |
-| `GATEWAY_CA_BUNDLE` | `/etc/ssl/certs/ca-certificates.crt` |
 | `SSO_ISSUER_SECRET` | 비밀값 2 |
+
+게이트웨이 인증서는 CAI가 제공하는 CA 파일(`REQUESTS_CA_BUNDLE`)로 확인하므로 따로 넣지 않아도 됩니다. 다른 CA 파일을 써야 할 때만 `GATEWAY_CA_BUNDLE`에 경로를 넣습니다.
 
 > **워크플로를 재배포하면 이 앱이 새로 만들어져 6번 설정이 초기화됩니다.** 재배포할 때마다 6번을 다시 하세요.
 
